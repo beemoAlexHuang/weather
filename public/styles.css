@@ -87,7 +87,9 @@ details[open] #changePlace { visibility:hidden }
 .time-card { flex:1; padding:0 24px; display:grid; gap:6px; align-content:start; font-weight:600 }
 .time-card + .time-card { border-left:1px solid var(--line) }
 .time-label { font-size:14px; color:var(--accent); font-variant-numeric:tabular-nums }
-.ico { width:24px; height:24px; fill:var(--accent); vertical-align:middle }
+.outfit { display:flex; align-items:center; gap:10px }
+.garment { flex:none; width:44px; height:44px }
+:root[data-theme="dark"] .garment { stroke:#10272e }
 .time-note,.meta,#tips { font-size:14px; font-weight:400; color:var(--muted) }
 .time-note:empty,#tips:empty,#timeline:empty { display:none }
 #tips { padding-left:22px; line-height:1.85 }
@@ -119,9 +121,11 @@ dialog::backdrop { background:#0a212699 }
   .decisions div { padding:0 14px; font-size:13px }
   .decisions strong { font-size:clamp(14px,4.2vw,18px) }
   #timeline { display:block; padding:0 16px }
-  .time-card { padding:15px 0; grid-template-columns:74px 1fr; gap:4px 8px }
+  .time-card { position:relative; padding:15px 0; grid-template-columns:74px 1fr; gap:4px 8px }
   .time-card + .time-card { border:0; border-top:1px solid var(--line) }
   .time-label { grid-row:1/5; padding-top:2px }
+  .garment { position:absolute; left:10px; top:42px; width:48px; height:48px }
+  .time-card:has(.garment) { min-height:104px }
   .time-note { grid-column:2; font-size:13px }
   footer { font-size:12px }
 }

@@ -1,3 +1,4 @@
+import { wearIcon } from "./garments";
 import { initTheme, toggleTheme } from "./theme";
 import { currentBias, MORNING_KEY, EVENING_KEY } from "./preferences";
 const apiBase = "/api/outfit";
@@ -132,10 +133,10 @@ function renderTimeline(periods: Period[]) {
     const humidity = p.relative_humidity_pct == null ? "" : `濕度約 ${Math.round(p.relative_humidity_pct)}% · `;
     const rain = p.rain_probability_pct != null ? `降雨機率 ${p.rain_probability_pct}%`
       : p.rain ? "可能有雨" : "暫無降雨機率";
-    const wear = p.feels_like_c == null ? "暫無氣溫預報" : `${wearIcon(p.wear)} ${p.wear}`;
+    const wear = p.feels_like_c == null ? "暫無氣溫預報" : p.wear;
     return `<div class="time-card">
       <div class="time-label">${p.label} · ${p.time}</div>
-      <div>${wear}</div>
+      <div class="outfit">${p.feels_like_c == null ? "" : wearIcon(wear)}<span>${wear}</span></div>
       <div class="time-note">${weather}</div>
       <div class="time-note">${humidity}${rain}</div>
       <div class="time-note">${p.extras?.join("、") || ""}</div>
@@ -465,35 +466,6 @@ function updateBias() {
 }
 function refreshForecast() {
   if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay);
-}
-
-function wearIcon(wear: string) {
-  const s = String(wear || "");
-  if (s.includes("羽絨") || s.includes("厚外套")) return iconCoat();
-  if (s.includes("薄外套") || s.includes("外套")) return iconJacket();
-  if (s.includes("毛衣") || s.includes("保暖")) return iconSweater();
-  if (s.includes("長袖")) return iconLongSleeve();
-  if (s.includes("短袖") || s.includes("背心")) return iconTshirt();
-  return iconLayer();
-}
-
-function iconTshirt() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l2-2h4l2 2 3 2-2 3-2-1v9H9v-9l-2 1-2-3 3-2z\"/></svg>";
-}
-function iconLongSleeve() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 5l2-2h6l2 2 3 2-2 4-2-1v9H8v-9l-2 1-2-4 3-2z\"/></svg>";
-}
-function iconSweater() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l2-2h4l2 2 3 2-1.5 3.5-2-1v9H8v-9l-2 1L4.5 7 8 5z\"/></svg>";
-}
-function iconJacket() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 4l2-2h4l2 2 3 2-2 3-2-1v11H9V8L7 9 5 6l3-2z\"/></svg>";
-}
-function iconCoat() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 3l2-1h4l2 1 2 3-2 2-1-1v14H9V7L8 8 6 6l2-3z\"/></svg>";
-}
-function iconLayer() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 4l8 5-8 5-8-5 8-5zm0 7l8 5-8 5-8-5 8-5z\"/></svg>";
 }
 
 function enablePullToRefresh() {
