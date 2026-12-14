@@ -1,0 +1,102 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/worker.ts";
+
+const env = { CWA_ENDPOINT: "https://example.org", CWA_AUTH: "mock", CWA_GQL_QUERY: "mock" };
+const base = "https://example.org/api/outfit?";
+const query = "lat=25&lon=121&date=2026-03-01";
+const at = hour => "2026-03-01T" + hour + ":00:00+08:00";
+const period = { StartTime: at("06"), EndTime: at("12") };
+const forecast = {
+  Temperature: { Time: ["06", "12", "18"].map(DataTime => ({ DataTime: at(DataTime), Temperature: "23" })) },
+  WindSpeed: { Time: [{ DataTime: at("06"), WindSpeed: "7" }] },
+  WeatherDescription: { Time: [{ ...period, WeatherDescription: "晴。降雨機率 0%。" }] },
+  ProbabilityOfPrecipitation: { Time: [{ ...period, ProbabilityOfPrecipitation: "0" }] }
+};
+
+function setup(t, data = forecast) {
+  const cache = new Map();
+  globalThis.caches = { default: {
+    match: key => cache.get(key.url)?.clone(),
+    put: (key, response) => cache.set(key.url, response)
+  }};
+  t.mock.method(globalThis, "fetch", async () => Response.json({ data: { town: [{ forecast72hr: data }] } }));
+}
+function request(search = query, method = "GET") {
+  return worker.fetch(new Request(base + search, { method }), env, { waitUntil() {} });
+}
+async function get(extra = "") {
+  const res = await request(query + extra);
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+test("reject invalid inputs before calling CWA", async t => {
+  setup(t);
+  for (const input of ["", "lat=&lon=121", "lat=91&lon=121", "lat=25&lon=181",
+    "lat=25&lon=121&date=2026-02-29", query+"&tz=unknown", query+"&mb=4"]) {
+    assert.equal((await request(input)).status, 400);
+  }
+  assert.equal((await request(query, "POST")).status, 405);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("cache isolates both preferences and reuses equivalent aliases", async t => {
+  setup(t);
+  for (const [params, expected] of [["", [23,23,23]], ["&mb=2", [21,23,23]],
+    ["&morningBias=2", [21,23,23]], ["&eb=-1", [23,23,24]]]) {
+    assert.deepEqual((await get(params)).periods.map(p => p.feels_like_c), expected);
+  }
+  assert.equal(fetch.mock.callCount(), 3);
+});
+
+test("wind advice is identical in normal and debug responses", async t => {
+  setup(t);
+  const result = await get();
+  assert.match(result.overall.shell, /防風/);
+  assert.equal(result.periods[0]._debug, undefined);
+  assert.deepEqual(result.overall, (await get("&debug=1")).overall);
+  assert.equal((await request(query+"&debug=1")).headers.get("cache-control"), "no-store");
+});
+
+test("rain intervals exclude their end and preserve zero probability", async t => {
+  setup(t);
+  const { periods } = await get();
+  assert.deepEqual(periods.map(p => p.rain_probability_pct), [0,null,null]);
+  assert.deepEqual(periods.map(p => p.rain), [false,null,null]);
+});
+
+test("missing temperatures and gaps never become zero or copy another period", async t => {
+  setup(t, { Temperature: { Time: [
+    { DataTime: at("05"), Temperature: 12 },
+    { DataTime: at("06"), Temperature: null },
+    { DataTime: at("12"), Temperature: "25" },
+    { DataTime: at("18"), Temperature: "" }
+  ] } });
+  const { periods, overall } = await get();
+  assert.deepEqual(periods.map(p => p.feels_like_c), [null,25,null]);
+  assert.equal(overall.range.min_feels_like_c, 25);
+  assert.equal(overall.mid, null);
+});
+
+test("no forecast gives no fabricated recommendation", async t => {
+  setup(t, {});
+  const { overall } = await get();
+  assert.equal(overall.base, null);
+  assert.match(overall.summary, /暫無/);
+});
+
+test("rain threshold is inclusive", async t => {
+  setup(t, { ...forecast, ProbabilityOfPrecipitation: { Time: [{ ...period, ProbabilityOfPrecipitation: 30 }] } });
+  assert.equal((await get()).periods[0].rain, true);
+});
+
+test("upstream errors return a controlled response", async t => {
+  setup(t);
+  for (const reply of [() => Response.json({ errors: ["mock"] }), () => new Response("mock"), () => { throw Error("mock"); }]) {
+    fetch.mock.mockImplementation(reply);
+    const result = await request();
+    assert.equal(result.status, 502);
+    assert.doesNotMatch(await result.text(), /mock/);
+  }
+});

@@ -40,7 +40,7 @@
         <div class="card-title">搜尋縣市或使用目前位置</div>
         <form id="searchForm" class="row" style="margin-bottom:10px">
           <div class="field" style="flex:1 1 220px">
-            <span class="label">搜尋縣市/鄉鎮</span>
+            <label class="label" for="placeSearch">搜尋縣市/鄉鎮</label>
             <input id="placeSearch" type="search" placeholder="例如：台北市 / 台中市 / 高雄市 / 安平區" autocomplete="off" />
             <div class="suggestions" id="suggestions"></div>
           </div>
@@ -60,10 +60,9 @@
           <button class="tab" type="button" data-day="1">明天</button>
           <button class="tab" type="button" data-day="2">後天</button>
         </div>
-        <div class="summary" id="summary">尚未查詢</div>
+        <div class="summary" id="summary" role="status">尚未查詢</div>
         <div class="meta" id="meta"></div>
         <div class="timeline" id="timeline"></div>
-        <div class="periods" id="periods"></div>
         <div class="divider"></div>
         <div class="tips">
           <div class="card-title">穿搭 Tips</div>
@@ -79,16 +78,17 @@
 
   <div class="settings-panel" id="settingsPanel" aria-hidden="true">
     <div class="settings-card">
-      <div class="card-title">穿搭偏移設定</div>
+      <div class="card-title">體感溫度調整</div>
+      <p class="meta">怕冷往右調，怕熱往左調。調到 +1°C 時，會依低 1°C 的體感推薦穿搭。</p>
       <div class="field">
-        <span class="label">早晨偏移（MORNING_BIAS_C）</span>
+        <label class="label" for="morningBias">早晨（°C）</label>
         <div class="row">
           <input id="morningBias" type="range" min="-3" max="3" step="0.5" />
           <span class="bias-value" id="morningBiasValue">0</span>
         </div>
       </div>
       <div class="field" style="margin-top:10px">
-        <span class="label">晚間偏移（EVENING_BIAS_C）</span>
+        <label class="label" for="eveningBias">晚間（°C）</label>
         <div class="row">
           <input id="eveningBias" type="range" min="-3" max="3" step="0.5" />
           <span class="bias-value" id="eveningBiasValue">0</span>

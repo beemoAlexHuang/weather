@@ -1,3 +1,4 @@
+import { currentBias } from "./preferences";
 const KEY = "outfit:lastCoords";
 const apiBase = "/api/outfit";
 
@@ -7,7 +8,7 @@ type ApiResponse = {
   date: string;
   place?: { ctyName?: string; townName?: string };
   overall?: { summary?: string };
-  periods?: { label?: string; time?: string; wear: string; rain: boolean | null }[];
+  periods?: { label?: string; time?: string; wear: string; rain: boolean | null; rain_probability_pct?: number | null }[];
 };
 
 function getParams() {
@@ -37,7 +38,8 @@ async function run() {
     set("m", "→ " + location.origin + "/");
     return;
   }
-  const url = `${apiBase}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+  const { morning, evening } = currentBias();
+  const url = `${apiBase}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&mb=${morning}&eb=${evening}`;
   const res = await fetch(url);
   const data = await res.json() as ApiResponse;
   if (!data.ok) {
@@ -48,7 +50,7 @@ async function run() {
   set("s", data.overall?.summary || "（無 summary）");
   set("m", `${data.place?.ctyName || ""}${data.place?.townName || ""}  ${data.date}`);
   const lines = (data.periods || []).map(x => {
-    const rain = (x.rain === true) ? "雨" : (x.rain === false ? "" : "雨?");
+    const rain = x.rain_probability_pct != null ? `降雨 ${x.rain_probability_pct}%` : x.rain ? "可能有雨" : "";
     return `${x.label || x.time}：${x.wear}${rain ? (" · " + rain) : ""}`;
   });
   set("p", lines.join("｜"));
@@ -58,7 +60,7 @@ run().catch(e => {
   set("s", "錯誤");
   const m = document.getElementById("m");
   if (m) {
-    m.textContent = String(e);
+    m.textContent = "請檢查網路並重試";
     m.className = "row row-mini err";
   }
 });

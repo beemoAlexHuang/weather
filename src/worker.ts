@@ -9,7 +9,7 @@ const WIND_STRONG_MS = 6;
 const HUMID_FEEL_BONUS = 1.5;
 
 // 改演算法/版面就改這個：一鍵切新 cache
-const CACHE_VERSION = "2026-02-05pwa-v1";
+const CACHE_VERSION = "forecast-v2";
 
 // 想更保守（早晚偏冷）可調 0.5~1.5
 const MORNING_BIAS_C = 0.0;
@@ -38,9 +38,6 @@ export default {
 
     // API
     if (url.pathname === "/api/outfit") return handleApi(request, env, ctx);
-
-    // Apple touch icon (kept in Worker to avoid binary assets in repo)
-    if (url.pathname === "/apple-touch-icon.png") return appleTouchIconResponse();
 
     // Static assets (frontend)
     if (env.ASSETS && typeof env.ASSETS.fetch === "function") {
@@ -76,43 +73,38 @@ export default {
 // ================= Frontend assets =================
 // HTML/CSS/JS/manifest/sw/icon.svg are served from /public via Workers Assets.
 
-// 簡易 180x180 PNG（iOS apple-touch-icon 常用尺寸）
-// 這裡用最小可行方案：回傳一張非常簡單的 PNG（固定內容）
-function appleTouchIconResponse() {
-  // 這是一個很小的內嵌 PNG（180x180），內容是深底白衣符號（為了避免多檔案部署）
-  // 若你之後想換更漂亮的 icon，建議改成放在 R2/Pages assets 或直接在 Worker 內替換這段 bytes。
-  const base64 =
-    "iVBORw0KGgoAAAANSUhEUgAAALQAAAC0CAYAAAA9zQYyAAAACXBIWXMAAAsSAAALEgHS3X78AAAB" +
-    "tElEQVR4nO3RMQ0AAAgDINc/9K3hQYwQkG7m2wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" +
-    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB4Gm0AAZ9m8p8AAAAASUVORK5CYII=";
-  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
-  return new Response(bytes, {
-    status: 200,
-    headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" },
-  });
-}
-
 // ================= API =================
 async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
   const url = new URL(request.url);
   const debug = url.searchParams.get("debug") === "1";
 
-  const lat = Number(url.searchParams.get("lat"));
-  const lon = Number(url.searchParams.get("lon"));
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    return json({ ok: false, error: "missing/invalid lat lon" }, 400, corsHeaders());
+  if (request.method !== "GET") {
+    return json({ ok: false, error: "請使用 GET" }, 405, { ...corsHeaders(), Allow: "GET, OPTIONS" });
+  }
+  const lat = numeric(url.searchParams.get("lat"));
+  const lon = numeric(url.searchParams.get("lon"));
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) {
+    return json({ ok: false, error: "請提供有效的經緯度" }, 400, corsHeaders());
   }
 
-  const tz = (url.searchParams.get("tz") || env.TZ || DEFAULT_TZ).toString();
-  const date = (url.searchParams.get("date") || todayInTZ(tz)).toString();
+  const tz = url.searchParams.get("tz") || env.TZ || DEFAULT_TZ;
+  if (tz !== DEFAULT_TZ) {
+    return json({ ok: false, error: "僅支援台灣時間 Asia/Taipei" }, 400, corsHeaders());
+  }
+  const date = url.searchParams.get("date") ?? todayInTZ(tz);
+  const midnight = Date.parse(date + "T00:00:00Z");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(midnight) ||
+      new Date(midnight).toISOString().slice(0, 10) !== date) {
+    return json({ ok: false, error: "請提供有效日期 YYYY-MM-DD" }, 400, corsHeaders());
+  }
   const times = (env.TIMES ? String(env.TIMES).split(",") : DEFAULT_TIMES).map(s => s.trim()).filter(Boolean);
-  const popTh = env.POP_RAIN_THRESHOLD ? Number(env.POP_RAIN_THRESHOLD) : DEFAULT_POP_RAIN_THRESHOLD;
-  const morningBias = Number(url.searchParams.get("morningBias") ?? url.searchParams.get("mb"));
-  const eveningBias = Number(url.searchParams.get("eveningBias") ?? url.searchParams.get("eb"));
-  const bias = {
-    morning: Number.isFinite(morningBias) ? morningBias : MORNING_BIAS_C,
-    evening: Number.isFinite(eveningBias) ? eveningBias : EVENING_BIAS_C,
-  };
+  const popTh = env.POP_RAIN_THRESHOLD != null ? Number(env.POP_RAIN_THRESHOLD) : DEFAULT_POP_RAIN_THRESHOLD;
+  const morningBias = numeric(url.searchParams.get("morningBias") ?? url.searchParams.get("mb") ?? MORNING_BIAS_C);
+  const eveningBias = numeric(url.searchParams.get("eveningBias") ?? url.searchParams.get("eb") ?? EVENING_BIAS_C);
+  if (!(Math.abs(morningBias) <= 3 && Math.abs(eveningBias) <= 3)) {
+    return json({ ok: false, error: "早晚偏移須介於 -3 和 3°C" }, 400, corsHeaders());
+  }
+  const bias = { morning: morningBias, evening: eveningBias };
 
   if (!env.CWA_ENDPOINT || !env.CWA_GQL_QUERY || !env.CWA_AUTH) {
     return json({ ok: false, error: "Missing env: CWA_ENDPOINT, CWA_GQL_QUERY, CWA_AUTH(secret)" }, 500, corsHeaders());
@@ -131,10 +123,11 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
   cacheUrl.searchParams.set("times", times.join(","));
   cacheUrl.searchParams.set("popTh", String(popTh));
   cacheUrl.searchParams.set("v", CACHE_VERSION);
-  cacheUrl.searchParams.set("debug", debug ? "1" : "0");
+  cacheUrl.searchParams.set("mb", String(bias.morning));
+  cacheUrl.searchParams.set("eb", String(bias.evening));
 
   const cacheKey = new Request(cacheUrl.toString(), { method: "GET" });
-  const cache = caches.default;
+  const cache = (caches as CacheStorage & { default: Cache }).default;
   if (useCache) {
     const cached = await cache.match(cacheKey);
     if (cached) return cached;
@@ -145,26 +138,25 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
   endpoint.searchParams.set("Authorization", env.CWA_AUTH);
 
   const gql = String(env.CWA_GQL_QUERY);
-  const resp = await fetch(endpoint.toString(), {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Accept": "application/json" },
-    body: JSON.stringify({ query: gql, variables: { Longitude: lon, Latitude: lat } }),
-  });
-
-  if (!resp.ok) {
-    const text = await resp.text().catch(() => "");
-    return json({ ok: false, error: `CWA upstream error: HTTP ${resp.status}`, body: text.slice(0, 800) }, 502, corsHeaders());
-  }
-
-  const payload = await resp.json();
-  if (payload?.errors?.length) {
-    return json({ ok: false, error: "CWA GraphQL returned errors", errors: payload.errors }, 502, corsHeaders());
+  let payload: { errors?: unknown[]; data?: { town?: unknown } };
+  try {
+    const resp = await fetch(endpoint.toString(), {
+      method: "POST",
+      signal: AbortSignal.timeout(10000),
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ query: gql, variables: { Longitude: lon, Latitude: lat } }),
+    });
+    if (!resp.ok) throw new Error("CWA HTTP error");
+    payload = await resp.json();
+    if (payload?.errors?.length) throw new Error("CWA GraphQL error");
+  } catch {
+    return json({ ok: false, error: "暫時無法取得氣象署預報，請稍後再試" }, 502, corsHeaders());
   }
 
   let town = payload?.data?.town as any;
   if (Array.isArray(town)) town = town[0];
   const f72 = town?.forecast72hr;
-  if (!f72) return json({ ok: false, error: "CWA response missing forecast72hr" }, 502, corsHeaders());
+  if (!f72) return json({ ok: false, error: "此位置暫無預報，請確認查詢地點" }, 502, corsHeaders());
 
   const tempPoints = flattenPointSeries_(f72?.Temperature?.Time, "DataTime", "Temperature");
   const windPoints = flattenPointSeries_(f72?.WindSpeed?.Time, "DataTime", "WindSpeed");
@@ -177,12 +169,12 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
     const hh = String(hhmm).trim();
     const targetMs = parseCwaTimeToMs(`${date}T${hh}:00`);
 
-    const tempC = pickAtOrBefore_(tempPoints, targetMs);
-    const windMs = pickAtOrBefore_(windPoints, targetMs);
-    const comfortDesc = pickDescAtOrBefore_(ciPoints, targetMs);
+    const tempC = pointAt(tempPoints, targetMs)?.v ?? NaN;
+    const windMs = pointAt(windPoints, targetMs)?.v ?? NaN;
+    const comfortDesc = pointAt(ciPoints, targetMs)?.d ?? null;
 
-    const popPct = pickIntervalValue_(popIntervals, targetMs);
-    const wxDesc = pickIntervalDesc_(wxDescIntervals, targetMs);
+    const popPct = intervalAt(popIntervals, targetMs)?.v ?? NaN;
+    const wxDesc = intervalAt(wxDescIntervals, targetMs)?.d ?? null;
 
     const advice = outfitAdvice({ tempC, windMs, popPct, wxDesc, comfortDesc, popTh, hhmm: hh, bias });
 
@@ -190,6 +182,8 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
       label: labelOfTime(hh),
       time: hh,
       wear: advice.wear,
+      wind_ms: Number.isFinite(windMs) ? windMs : null,
+      rain_probability_pct: Number.isFinite(popPct) ? popPct : null,
       rain: advice.rain,
       extras: advice.extras,
       feels_like_c: advice.feels_like_c,
@@ -214,7 +208,7 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
     corsHeaders()
   );
 
-  out.headers.set("Cache-Control", `public, max-age=${CACHE_TTL_SECONDS}`);
+  out.headers.set("Cache-Control", useCache ? `public, max-age=${CACHE_TTL_SECONDS}` : "no-store");
   if (useCache) ctx.waitUntil(cache.put(cacheKey, out.clone()));
   return out;
 }
@@ -262,7 +256,7 @@ function parseCwaTimeToMs(s: string) {
 }
 
 function parseSkyFromDesc(desc: string | null | undefined) {
-  const s = String(desc || "");
+  const s = String(desc || "").split(/[。；]|降雨機率/)[0];
   const sunny = s.includes("晴");
   const cloudy = s.includes("陰") || s.includes("多雲");
   const rainy = s.includes("雨") || s.includes("雷") || s.includes("陣雨");
@@ -336,13 +330,18 @@ function outfitAdvice({ tempC, windMs, popPct, wxDesc, comfortDesc, popTh, hhmm,
 }
 
 // ================= Series helpers =================
+function numeric(value: unknown): number {
+  if (typeof value === "number") return value;
+  return typeof value === "string" && value.trim() ? Number(value) : NaN;
+}
+
 function flattenPointSeries_(arr: any[], timeKey: string, valueKey: string) {
   const out: { ms: number; v: number }[] = [];
   const a = Array.isArray(arr) ? arr : [];
   for (const x of a) {
     const ms = parseCwaTimeToMs(x?.[timeKey]);
-    const v = Number(x?.[valueKey]);
-    if (Number.isFinite(ms) && Number.isFinite(v)) out.push({ ms, v });
+    const v = numeric(x?.[valueKey]);
+    if (Number.isFinite(ms)) out.push({ ms, v });
   }
   out.sort((p, q) => p.ms - q.ms);
   return out;
@@ -366,8 +365,8 @@ function flattenIntervalSeries_(arr: any[], startKey: string, endKey: string, va
   for (const x of a) {
     const s = parseCwaTimeToMs(x?.[startKey]);
     const e = parseCwaTimeToMs(x?.[endKey]);
-    const v = Number(x?.[valueKey]);
-    if (Number.isFinite(s) && Number.isFinite(e)) out.push({ s, e, v: Number.isFinite(v) ? v : NaN });
+    const v = numeric(x?.[valueKey]);
+    if (Number.isFinite(s) && Number.isFinite(e)) out.push({ s, e, v: v >= 0 && v <= 100 ? v : NaN });
   }
   out.sort((p, q) => p.s - q.s);
   return out;
@@ -386,61 +385,26 @@ function flattenIntervalDesc_(arr: any[], startKey: string, endKey: string, desc
   return out;
 }
 
-function pickAtOrBefore_(points: { ms: number; v: number }[], targetMs: number) {
-  if (!points.length || !Number.isFinite(targetMs)) return NaN;
-  let best = NaN;
-  for (const p of points) {
-    if (p.ms <= targetMs) best = p.v;
-    else break;
+// CWA points are hourly or three-hourly. Never extrapolate across a full slot.
+function pointAt<T extends { ms: number }>(points: T[], targetMs: number) {
+  for (let i = points.length - 1; i >= 0; i--) {
+    const age = targetMs - points[i].ms;
+    if (age >= 0) return age < 3 * 3600000 ? points[i] : undefined;
   }
-  return Number.isFinite(best) ? best : points[0].v;
 }
 
-function pickDescAtOrBefore_(points: { ms: number; d: string }[], targetMs: number) {
-  if (!points.length || !Number.isFinite(targetMs)) return null;
-  let best: string | null = null;
-  for (const p of points) {
-    if (p.ms <= targetMs) best = p.d;
-    else break;
-  }
-  return best ?? points[0].d ?? null;
-}
-
-// intervals: cover -> fallback nearest by end-time
-function pickIntervalValue_(intervals: { s: number; e: number; v: number }[], targetMs: number) {
-  if (!intervals.length || !Number.isFinite(targetMs)) return NaN;
-  for (const it of intervals) if (targetMs >= it.s && targetMs < it.e) return it.v;
-
-  let best = intervals[0];
-  let bestDiff = Math.abs(best.e - targetMs);
-  for (const it of intervals) {
-    const diff = Math.abs(it.e - targetMs);
-    if (diff < bestDiff) { best = it; bestDiff = diff; }
-  }
-  return best.v;
-}
-
-function pickIntervalDesc_(intervals: { s: number; e: number; d: string }[], targetMs: number) {
-  if (!intervals.length || !Number.isFinite(targetMs)) return null;
-  for (const it of intervals) if (targetMs >= it.s && targetMs < it.e) return it.d;
-
-  let best = intervals[0];
-  let bestDiff = Math.abs(best.e - targetMs);
-  for (const it of intervals) {
-    const diff = Math.abs(it.e - targetMs);
-    if (diff < bestDiff) { best = it; bestDiff = diff; }
-  }
-  return best.d;
+function intervalAt<T extends { s: number; e: number }>(intervals: T[], targetMs: number) {
+  return intervals.find(it => it.s <= targetMs && targetMs < it.e);
 }
 
 function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
-  const feels = periods.map(p => Number(p.feels_like_c)).filter(Number.isFinite);
+  const feels = periods.map(p => p.feels_like_c).filter(Number.isFinite);
   const minFeels = feels.length ? Math.min(...feels) : NaN;
   const maxFeels = feels.length ? Math.max(...feels) : NaN;
   const swing = (Number.isFinite(minFeels) && Number.isFinite(maxFeels)) ? (maxFeels - minFeels) : NaN;
 
   const rainAny = periods.some(p => p.rain === true);
-  const winds = periods.map(p => Number(p._debug?.windMs)).filter(Number.isFinite);
+  const winds = periods.map(p => p.wind_ms).filter(Number.isFinite);
   const windMax = winds.length ? Math.max(...winds) : NaN;
 
   const plan = {
@@ -453,14 +417,12 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
   };
 
   if (!Number.isFinite(swing)) {
-    plan.base = "短袖/薄長袖（擇一）";
-    plan.mid = "薄外套（備用）";
-    plan.summary = "一套到底：短袖/薄長袖 +（備）薄外套";
-    plan.tips.push("資料不足：帶件薄外套最不會出錯");
-    return plan;
+    plan.summary = "這天的早、中、晚暫無氣溫預報";
+    plan.tips.push("請切換日期或稍後再查詢");
+  } else {
+    plan.base = wearFromFeelsC(maxFeels);
+    if (feels.length < periods.length) plan.tips.push("穿搭建議僅採用有氣溫預報的時段");
   }
-
-  plan.base = wearFromFeelsC(maxFeels);
 
   if (swing > 4 || minFeels <= 22) {
     if (minFeels <= 14) plan.mid = "可脫的保暖中層（薄毛衣/抓絨）";
@@ -472,12 +434,14 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
   if (rainAny) plan.shell = "輕薄防水外層（可收納）";
   else if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.shell = "防風薄外套（可收納）";
 
-  plan.summary =
-    `一套到底：${plan.base}` +
-    (plan.mid ? ` +（可脫）${plan.mid}` : "") +
+  if (plan.base) plan.summary =
+    `${feels.length === periods.length ? "一套到底" : "建議穿搭"}：${plan.base}` +
+    (plan.mid ? ` + ${plan.mid}` : "") +
     (plan.shell ? ` +（備）${plan.shell}` : "");
 
-  if (rainAny) plan.tips.push(`有雨機率 ≥ ${popTh}%：帶雨具/防水外層最省事`);
+  if (rainAny) plan.tips.push(periods.some(p => p.rain_probability_pct != null && p.rain_probability_pct >= popTh)
+    ? `降雨機率達 ${popTh}% 以上，建議帶雨具`
+    : "預報提及降雨，建議帶雨具");
   if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.tips.push("風偏大：外層選防風更舒服");
   if (swing > 4 || minFeels <= 22) {
     plan.tips.push("溫差明顯或早晚偏冷：可脫層更好調節");
