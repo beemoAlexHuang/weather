@@ -1,3 +1,4 @@
+import { watchForecast } from "./refresh";
 import { wearIcon } from "./garments";
 import { initTheme, toggleTheme } from "./theme";
 import { currentBias, MORNING_KEY, EVENING_KEY } from "./preferences";
@@ -35,7 +36,7 @@ type ApiResponse = {
   location?: { lat: number; lon: number };
   place?: { ctyName?: string; townName?: string };
   periods?: Period[];
-  overall?: { base?: string | null; mid?: string | null; shell?: string | null; summary?: string; tips?: string[] };
+  overall?: { for_time?: string | null; base?: string | null; mid?: string | null; shell?: string | null; summary?: string; tips?: string[] };
 };
 
 const PLACES: Place[] = [
@@ -135,7 +136,7 @@ function renderTimeline(periods: Period[]) {
       : p.rain ? "可能有雨" : "暫無降雨機率";
     const wear = p.feels_like_c == null ? "暫無氣溫預報" : p.wear;
     return `<div class="time-card">
-      <div class="time-label">${p.label} · ${p.time}</div>
+      <div class="time-label">${p.label === "現在" ? "現在" : p.label + " · " + p.time}</div>
       <div class="outfit">${p.feels_like_c == null ? "" : wearIcon(wear)}<span>${wear}</span></div>
       <div class="time-note">${weather}</div>
       <div class="time-note">${humidity}${rain}</div>
@@ -148,7 +149,9 @@ function renderDecisions(periods: Period[]) {
   const rain = periods.some(p => p.rain);
   const low = periods.length > 0 && periods.every(p => p.rain_probability_pct != null && !p.rain);
   setText("rain", rain ? "建議帶傘" : low ? "降雨機率低" : "資料不足");
-  const night = periods.find(p => p.label === "晚");
+  const night = periods.find(p => p.time === "18:00")
+    ?? periods.find(p => p.time && p.time > "18:00")
+    ?? periods.find(p => p.label === "晚");
   const evening = night?.apparent_temperature_c ?? night?.temperature_c ?? night?.feels_like_c;
   setText("nightLabel", night?.apparent_temperature_c != null ? "晚間體感" : "晚間氣溫");
   setText("night", evening == null ? "暫無預報" :
@@ -173,7 +176,9 @@ function render(data: ApiResponse) {
   const periods = data.periods || [];
   const name = `${data.place?.ctyName || ""}${data.place?.townName || ""}`;
   if (name) setText("locationName", name);
-  setText("meta", formatDateWithWeekday(data.date, data.timezone));
+  const when = plan?.for_time && plan.for_time === periods[0]?.time && periods[0]?.label === "現在"
+    ? "現在穿" : plan?.for_time ? plan.for_time + " 預報" : "";
+  setText("meta", [formatDateWithWeekday(data.date, data.timezone), when].filter(Boolean).join(" · "));
   setText("summary", plan?.base || plan?.summary || "暫無穿搭建議");
   setText("layers", [plan?.mid, plan?.shell].filter(Boolean).join("、"));
   renderTimeline(periods);
@@ -216,8 +221,7 @@ let activeRequest: AbortController | undefined;
 
 async function callApi(lat: number, lon: number, dayOffset: number) {
   const date = dateByOffset(dayOffset);
-  requestedDate = date;
-  requestedAt = Date.now();
+  markRequested();
   const bias = currentBias();
   const url = `${apiBase}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&date=${encodeURIComponent(date)}` +
     `&morningBias=${encodeURIComponent(bias.morning)}&eveningBias=${encodeURIComponent(bias.evening)}`;
@@ -234,7 +238,7 @@ async function callApi(lat: number, lon: number, dayOffset: number) {
     setText("locationName", currentPlace?.name || "指定座標");
   }
   try {
-    const res = await fetch(url, { signal: controller.signal });
+    const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
     const data = await res.json() as ApiResponse;
     if (!controller.signal.aborted) render(data);
   } catch {
@@ -246,16 +250,7 @@ async function callApi(lat: number, lon: number, dayOffset: number) {
 
 let currentPlace: Place | null = null;
 let currentDay = 0;
-let requestedDate = "";
-let requestedAt = 0;
-function refreshIfStale() {
-  if (currentPlace && !document.hidden &&
-      (requestedDate !== dateByOffset(currentDay) || Date.now() - requestedAt >= 30 * 60_000)) {
-    refreshForecast();
-  }
-}
-document.addEventListener("visibilitychange", refreshIfStale);
-window.addEventListener("pageshow", refreshIfStale);
+const markRequested = watchForecast(refreshForecast);
 window.addEventListener("online", () => {
   if (!qs("retry").hidden) refreshForecast();
 });

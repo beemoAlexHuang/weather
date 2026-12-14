@@ -83,8 +83,8 @@ details[open] #changePlace { visibility:hidden }
 .decisions div + div { border-left:1px solid var(--line) }
 .decisions svg { vertical-align:middle; margin-right:8px }
 .decisions strong { display:block; color:var(--ink); font-size:21px; margin-top:8px }
-#timeline { display:flex; padding:22px 0 }
-.time-card { flex:1; padding:0 24px; display:grid; gap:6px; align-content:start; font-weight:600 }
+#timeline { display:flex; flex-wrap:wrap; row-gap:20px; padding:22px 0 }
+.time-card { flex:1 1 195px; padding:0 24px; display:grid; gap:6px; align-content:start; font-weight:600 }
 .time-card + .time-card { border-left:1px solid var(--line) }
 .time-label { font-size:14px; color:var(--accent); font-variant-numeric:tabular-nums }
 .outfit { display:flex; align-items:center; gap:10px }

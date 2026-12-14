@@ -9,7 +9,7 @@ const WIND_STRONG_MS = 6;
 
 
 // 改演算法/版面就改這個：一鍵切新 cache
-const CACHE_VERSION = "humidity-v4";
+const CACHE_VERSION = "current-v6";
 
 // 想更保守（早晚偏冷）可調 0.5~1.5
 const MORNING_BIAS_C = 0.0;
@@ -91,13 +91,20 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
   if (tz !== DEFAULT_TZ) {
     return json({ ok: false, error: "僅支援台灣時間 Asia/Taipei" }, 400, corsHeaders());
   }
-  const date = url.searchParams.get("date") ?? todayInTZ(tz);
+  const now = Date.now();
+  const taipei = new Date(now + 8 * 3600000).toISOString();
+  const today = taipei.slice(0, 10);
+  const date = url.searchParams.get("date") ?? today;
+  const currentHour = date === today ? taipei.slice(11, 13) + ":00" : null;
   const midnight = Date.parse(date + "T00:00:00Z");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(midnight) ||
       new Date(midnight).toISOString().slice(0, 10) !== date) {
     return json({ ok: false, error: "請提供有效日期 YYYY-MM-DD" }, 400, corsHeaders());
   }
-  const times = (env.TIMES ? String(env.TIMES).split(",") : DEFAULT_TIMES).map(s => s.trim()).filter(Boolean);
+  const scheduled = (env.TIMES ? String(env.TIMES).split(",") : DEFAULT_TIMES).map(s => s.trim()).filter(Boolean);
+  const times = currentHour
+    ? [currentHour, ...scheduled.filter(time => time > currentHour).sort()]
+    : scheduled;
   const popTh = env.POP_RAIN_THRESHOLD != null ? Number(env.POP_RAIN_THRESHOLD) : DEFAULT_POP_RAIN_THRESHOLD;
   const morningBias = numeric(url.searchParams.get("morningBias") ?? url.searchParams.get("mb") ?? MORNING_BIAS_C);
   const eveningBias = numeric(url.searchParams.get("eveningBias") ?? url.searchParams.get("eb") ?? EVENING_BIAS_C);
@@ -120,6 +127,7 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
   cacheUrl.searchParams.set("lon", String(lon));
   cacheUrl.searchParams.set("date", date);
   cacheUrl.searchParams.set("tz", tz);
+  if (currentHour) cacheUrl.searchParams.set("current", currentHour);
   cacheUrl.searchParams.set("times", times.join(","));
   cacheUrl.searchParams.set("popTh", String(popTh));
   cacheUrl.searchParams.set("v", CACHE_VERSION);
@@ -165,7 +173,7 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
   const popIntervals = flattenIntervalSeries_(f72?.ProbabilityOfPrecipitation?.Time, "StartTime", "EndTime", "ProbabilityOfPrecipitation");
   const wxDescIntervals = flattenIntervalDesc_(f72?.WeatherDescription?.Time, "StartTime", "EndTime", "WeatherDescription");
 
-  const periods = times.map(hhmm => {
+  function periodAt(hhmm: string) {
     const hh = String(hhmm).trim();
     const targetMs = parseCwaTimeToMs(`${date}T${hh}:00`);
 
@@ -180,7 +188,7 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
     const advice = outfitAdvice({ tempC, windMs, popPct, wxDesc, popTh, hhmm: hh, bias });
 
     const item: any = {
-      label: labelOfTime(hh),
+      label: hh === currentHour ? "現在" : labelOfTime(hh),
       time: hh,
       wear: advice.wear,
       temperature_c: Number.isFinite(tempC) ? tempC : null,
@@ -194,9 +202,24 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
     };
     if (debug) item._debug = { tempC, windMs, comfortDesc, popPct, wxDesc };
     return item;
-  });
+  }
 
-  const overall = overallOutfit({ periods, popTh });
+  const periods = times.map(periodAt);
+  // Some CWA runs start after the current hour. Show the first available
+  // same-day forecast explicitly, never as a current observation.
+  if (currentHour && periods[0].temperature_c == null) {
+    const tomorrow = parseCwaTimeToMs(date + "T00:00:00") + 86400000;
+    const next = tempPoints.find(p => p.ms > now && p.ms < tomorrow && Number.isFinite(p.v));
+    if (next) {
+      const time = new Date(next.ms + 8 * 3600000).toISOString().slice(11, 16);
+      if (!times.includes(time)) {
+        periods.push(periodAt(time));
+        periods.sort((a, b) => a.time.localeCompare(b.time));
+      }
+    }
+  }
+
+  const overall = overallOutfit({ periods, popTh, currentHour });
 
   const out = json(
     {
@@ -212,7 +235,9 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
     corsHeaders()
   );
 
-  out.headers.set("Cache-Control", useCache ? `public, max-age=${CACHE_TTL_SECONDS}` : "no-store");
+  // Do not let a browser reuse tomorrow's all-day plan after midnight.
+  const ttl = Math.min(CACHE_TTL_SECONDS, Math.floor((3600000 - now % 3600000) / 1000));
+  out.headers.set("Cache-Control", useCache ? `public, max-age=${ttl}` : "no-store");
   if (useCache) ctx.waitUntil(cache.put(cacheKey, out.clone()));
   return out;
 }
@@ -382,7 +407,10 @@ function intervalAt<T extends { s: number; e: number }>(intervals: T[], targetMs
   return intervals.find(it => it.s <= targetMs && targetMs < it.e);
 }
 
-function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
+function overallOutfit({ periods, popTh, currentHour }: {
+  periods: any[]; popTh: number; currentHour: string | null;
+}) {
+  const first = currentHour ? periods.find(p => p.feels_like_c != null) : null;
   const feels = periods.map(p => p.feels_like_c).filter(Number.isFinite);
   const minFeels = feels.length ? Math.min(...feels) : NaN;
   const maxFeels = feels.length ? Math.max(...feels) : NaN;
@@ -393,6 +421,7 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
   const windMax = winds.length ? Math.max(...winds) : NaN;
 
   const plan = {
+    for_time: first?.time ?? null,
     base: null as string | null,
     mid: null as string | null,
     shell: null as string | null,
@@ -402,10 +431,10 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
   };
 
   if (!Number.isFinite(swing)) {
-    plan.summary = "這天的早、中、晚暫無氣溫預報";
+    plan.summary = currentHour ? "今天剩餘時段暫無氣溫預報" : "這天的早、中、晚暫無氣溫預報";
     plan.tips.push("請切換日期或稍後再查詢");
   } else {
-    plan.base = wearFromFeelsC(maxFeels);
+    plan.base = first?.wear ?? wearFromFeelsC(maxFeels);
     if (feels.length < periods.length) plan.tips.push("穿搭建議僅採用有氣溫預報的時段");
   }
 
@@ -422,8 +451,10 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
   if (rainAny) plan.shell = "輕薄防水外層（可收納）";
   else if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.shell = "外層選防風材質";
 
+  const heading = first ? (first.time === currentHour ? "現在穿" : first.time + " 建議穿")
+    : feels.length === periods.length ? "一套到底" : "建議穿搭";
   if (plan.base) plan.summary =
-    `${feels.length === periods.length ? "一套到底" : "建議穿搭"}：${plan.base}` +
+    `${heading}：${plan.base}` +
     (plan.mid ? ` + ${plan.mid}` : "") +
     (plan.shell ? ` +（備）${plan.shell}` : "");
 
@@ -432,22 +463,12 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
     : "預報提及降雨，建議帶雨具");
   if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.tips.push("風偏大：外層選防風更舒服");
   if (swing > 4) {
-    plan.tips.push("早晚溫差較大，建議分層穿搭");
+    plan.tips.push("時段間溫差較大，建議分層穿搭");
   }
   return plan;
 }
 
 // ================= Utils =================
-function todayInTZ(tz: string) {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit"
-  }).formatToParts(new Date());
-  const y = parts.find(p => p.type === "year")?.value;
-  const m = parts.find(p => p.type === "month")?.value;
-  const d = parts.find(p => p.type === "day")?.value;
-  return `${y}-${m}-${d}`;
-}
-
 function json(obj: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(obj), {
     status,
