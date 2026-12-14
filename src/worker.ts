@@ -6,10 +6,10 @@ const DEFAULT_POP_RAIN_THRESHOLD = 30; // %
 
 const TZ_OFFSET = "+08:00";
 const WIND_STRONG_MS = 6;
-const HUMID_FEEL_BONUS = 1.5;
+
 
 // 改演算法/版面就改這個：一鍵切新 cache
-const CACHE_VERSION = "layering-v3";
+const CACHE_VERSION = "humidity-v4";
 
 // 想更保守（早晚偏冷）可調 0.5~1.5
 const MORNING_BIAS_C = 0.0;
@@ -170,18 +170,22 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext) {
     const targetMs = parseCwaTimeToMs(`${date}T${hh}:00`);
 
     const tempC = pointAt(tempPoints, targetMs)?.v ?? NaN;
-    const windMs = pointAt(windPoints, targetMs)?.v ?? NaN;
+    const wind = pointAt(windPoints, targetMs)?.v;
+    const windMs = wind != null && wind >= 0 ? wind : NaN;
     const comfortDesc = pointAt(ciPoints, targetMs)?.d ?? null;
 
     const popPct = intervalAt(popIntervals, targetMs)?.v ?? NaN;
     const wxDesc = intervalAt(wxDescIntervals, targetMs)?.d ?? null;
 
-    const advice = outfitAdvice({ tempC, windMs, popPct, wxDesc, comfortDesc, popTh, hhmm: hh, bias });
+    const advice = outfitAdvice({ tempC, windMs, popPct, wxDesc, popTh, hhmm: hh, bias });
 
     const item: any = {
       label: labelOfTime(hh),
       time: hh,
       wear: advice.wear,
+      temperature_c: Number.isFinite(tempC) ? tempC : null,
+      relative_humidity_pct: advice.humidity,
+      apparent_temperature_c: advice.apparent,
       wind_ms: Number.isFinite(windMs) ? windMs : null,
       rain_probability_pct: Number.isFinite(popPct) ? popPct : null,
       rain: advice.rain,
@@ -258,62 +262,42 @@ function parseCwaTimeToMs(s: string) {
 function parseSkyFromDesc(desc: string | null | undefined) {
   const s = String(desc || "").split(/[。；]|降雨機率/)[0];
   const sunny = s.includes("晴");
-  const cloudy = s.includes("陰") || s.includes("多雲");
-  const rainy = s.includes("雨") || s.includes("雷") || s.includes("陣雨");
-  return { sunny, cloudy, rainy };
+  const rainy = /雨|雷/.test(s);
+  return { sunny, rainy };
 }
 
-function comfortAdjust(desc: string | null | undefined) {
-  const d = String(desc || "");
-  if (d.includes("非常悶熱")) return +2.5;
-  if (d.includes("悶熱")) return +HUMID_FEEL_BONUS;
-  if (d.includes("舒適")) return 0;
-  if (d.includes("稍涼") || d.includes("偏涼")) return -0.5;
-  if (d.includes("寒冷") || d.includes("冷")) return -1.5;
-  return 0;
+// CWA descriptions contain either a single RH or the range for the period.
+// Reject unknown formats instead of treating missing humidity as zero.
+function humidityFromDescription(desc: string | null | undefined): number | null {
+  const match = desc?.match(/相對濕度\s*(\d{1,3})(?:\s*[%％]?\s*(?:至|到|[-~～])\s*(\d{1,3}))?\s*[%％](?!\s*(?:至|到|[-~～]))/);
+  if (!match) return null;
+  const low = Number(match[1]);
+  const high = Number(match[2] ?? match[1]);
+  return low <= high && high <= 100 ? (low + high) / 2 : null;
 }
 
-function windChillLikeC(tempC: number, windMs: number) {
-  if (!Number.isFinite(tempC)) return NaN;
-  if (!Number.isFinite(windMs) || windMs <= 1.5) return tempC;
-  if (tempC > 12) return tempC;
-  const drop = Math.min(5, (windMs - 1.5) * 0.4);
-  return tempC - Math.max(0, drop);
+// Australian Bureau of Meteorology, shaded apparent temperature (no radiation).
+// https://www.bom.gov.au/info/thermal_stress/#atapproximation
+function apparentTemperature(tempC: number, humidity: number | null, windMs: number) {
+  if (!Number.isFinite(tempC) || humidity == null || !Number.isFinite(windMs)) return null;
+  const pressureHpa = humidity / 100 * 6.105 * Math.exp(17.27 * tempC / (237.7 + tempC));
+  return Math.round((tempC + 0.33 * pressureHpa - 0.70 * windMs - 4) * 10) / 10;
 }
 
-function calcFeelsC({ tempC, windMs, comfortDesc, wxDesc, hhmm, bias }: {
-  tempC: number;
-  windMs: number;
-  comfortDesc: string | null | undefined;
-  wxDesc: string | null | undefined;
-  hhmm: string;
-  bias?: { morning: number; evening: number };
-}) {
-  let feels = tempC;
-  feels = windChillLikeC(feels, windMs);
-  feels += comfortAdjust(comfortDesc);
-
-  const { sunny, rainy, cloudy } = parseSkyFromDesc(wxDesc);
-  if (sunny && Number.isFinite(feels) && feels >= 28) feels += 1.0;
-  if (cloudy && Number.isFinite(feels) && feels >= 26) feels -= 0.3;
-  if (rainy && Number.isFinite(feels)) feels -= 0.5;
-
-  feels += timeBiasC(hhmm, bias);
-  return feels;
-}
-
-function outfitAdvice({ tempC, windMs, popPct, wxDesc, comfortDesc, popTh, hhmm, bias }: {
+function outfitAdvice({ tempC, windMs, popPct, wxDesc, popTh, hhmm, bias }: {
   tempC: number;
   windMs: number;
   popPct: number;
   wxDesc: string | null | undefined;
-  comfortDesc: string | null | undefined;
   popTh: number;
   hhmm: string;
   bias?: { morning: number; evening: number };
 }) {
   const { sunny, rainy } = parseSkyFromDesc(wxDesc);
-  const feels = calcFeelsC({ tempC, windMs, comfortDesc, wxDesc, hhmm, bias });
+  const humidity = humidityFromDescription(wxDesc);
+  const apparent = apparentTemperature(tempC, humidity, windMs);
+  // Preserve the API's personalized clothing temperature, separate from weather.
+  const feels = Math.round(((apparent ?? tempC) + timeBiasC(hhmm, bias)) * 10) / 10;
   const wear = wearFromFeelsC(feels);
 
   let rain: boolean | null = null;
@@ -322,11 +306,12 @@ function outfitAdvice({ tempC, windMs, popPct, wxDesc, comfortDesc, popTh, hhmm,
 
   const extras: string[] = [];
   if (rain === true) extras.push("雨具/防水外層");
-  if (sunny && Number.isFinite(feels) && feels >= 26) extras.push("帽子/防曬");
+  if (sunny && hhmm >= "06:00" && hhmm < "18:00" && (apparent ?? tempC) >= 26) extras.push("帽子/防曬");
+  if (humidity != null && humidity >= 75 && tempC >= 26) extras.push("悶熱，選透氣排汗衣物");
   if (Number.isFinite(windMs) && windMs >= WIND_STRONG_MS && Number.isFinite(feels) && feels <= 22) extras.push("防風外層");
   if (String(wxDesc || "").includes("雷")) extras.push("注意雷雨");
 
-  return { wear, rain, extras, feels_like_c: Number.isFinite(feels) ? Math.round(feels * 10) / 10 : null };
+  return { wear, rain, extras, humidity, apparent, feels_like_c: Number.isFinite(feels) ? feels : null };
 }
 
 // ================= Series helpers =================

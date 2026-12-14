@@ -1,6 +1,6 @@
 // Very small SW: cache the UI shell + mini.
 // (Best-effort; iOS support varies.)
-const CACHE = "outfit-shell-mobile-v3";
+const CACHE = "outfit-shell-humidity-v4";
 const ASSETS = [
   "/",
   "/mini",

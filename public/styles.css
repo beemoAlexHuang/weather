@@ -121,7 +121,7 @@ dialog::backdrop { background:#0a212699 }
   #timeline { display:block; padding:0 16px }
   .time-card { padding:15px 0; grid-template-columns:74px 1fr; gap:4px 8px }
   .time-card + .time-card { border:0; border-top:1px solid var(--line) }
-  .time-label { grid-row:1/4; padding-top:2px }
+  .time-label { grid-row:1/5; padding-top:2px }
   .time-note { grid-column:2; font-size:13px }
   footer { font-size:12px }
 }

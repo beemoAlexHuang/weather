@@ -111,3 +111,56 @@ test("layering never recommends the same light jacket twice", async t => {
     assert.equal(overall.summary.match(/薄外套/g)?.length, 1);
   }
 });
+
+function humidForecast(temp, wind, description) {
+  const data = structuredClone(forecast);
+  data.Temperature.Time[0].Temperature = temp;
+  data.WindSpeed.Time[0].WindSpeed = wind;
+  data.WeatherDescription.Time[0].WeatherDescription = description;
+  return data;
+}
+
+test("hot humid weather raises apparent temperature without stacking sky adjustments", async t => {
+  const data = humidForecast(30, 2, "晴。相對濕度60%。");
+  setup(t, data);
+  assert.equal((await get()).periods[0].apparent_temperature_c, 33);
+  for (const sky of ["晴", "多雲", "陰有雨"]) {
+    data.WeatherDescription.Time[0].WeatherDescription = sky + "。相對濕度85%。";
+    const morning = (await get("&debug=1")).periods[0];
+    assert.equal(morning.apparent_temperature_c, 36.5);
+    assert.equal(morning.wear, "超薄短袖/背心");
+    assert.ok(morning.extras.some(note => note.includes("排汗")));
+  }
+});
+
+test("Taipei humidity ranges use their midpoint and bias changes only clothing", async t => {
+  setup(t, humidForecast(18, 2, "陰。降雨機率10%。相對濕度74至75%。"));
+  const morning = (await get("&mb=-1")).periods[0];
+  assert.equal(morning.relative_humidity_pct, 74.5);
+  assert.equal(morning.apparent_temperature_c, 17.7);
+  assert.equal(morning.feels_like_c, 18.7);
+  assert.equal(morning.wear, "薄外套");
+});
+
+test("wind affects warm forecasts and a rounded threshold matches the outfit", async t => {
+  const data = humidForecast(26, 2, "相對濕度85％。");
+  setup(t, data);
+  const morning = (await get()).periods[0];
+  assert.equal(morning.apparent_temperature_c, 30);
+  assert.equal(morning.wear, "短袖（排汗）");
+  data.WindSpeed.Time[0].WindSpeed = 6;
+  assert.equal((await get("&debug=1")).periods[0].apparent_temperature_c, 27.2);
+});
+
+test("fallback to air temperature for invalid humidity or missing wind", async t => {
+  const data = humidForecast(25, 1, "");
+  setup(t, data);
+  for (const [description, wind] of [["陰", 1], ["相對濕度101%", 1], ["相對濕度80至70%", 1],
+    ["相對濕度70%", null], ["相對濕度70%", -1]]) {
+    data.WeatherDescription.Time[0].WeatherDescription = description;
+    data.WindSpeed.Time[0].WindSpeed = wind;
+    const morning = (await get("&debug=1")).periods[0];
+    assert.equal(morning.apparent_temperature_c, null);
+    assert.equal(morning.feels_like_c, 25);
+  }
+});

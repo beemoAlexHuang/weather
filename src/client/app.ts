@@ -20,6 +20,9 @@ type Period = {
   rain: boolean | null;
   rain_probability_pct?: number | null;
   extras?: string[];
+  temperature_c?: number | null;
+  apparent_temperature_c?: number | null;
+  relative_humidity_pct?: number | null;
   feels_like_c?: number | null;
 };
 
@@ -121,14 +124,20 @@ function findPlace(input: string): Place | null {
 function renderTimeline(periods: Period[]) {
   const el = qs<HTMLDivElement>("timeline");
   el.innerHTML = (periods || []).map(p => {
-    const feels = (p.feels_like_c != null) ? `${p.feels_like_c}°C` : "—";
+    const temperature = p.temperature_c ?? p.feels_like_c;
+    const weather = [
+      temperature != null ? `氣溫 ${temperature}°C` : "",
+      p.apparent_temperature_c != null ? `體感 ${p.apparent_temperature_c}°C` : "",
+    ].filter(Boolean).join(" · ");
+    const humidity = p.relative_humidity_pct == null ? "" : `濕度約 ${Math.round(p.relative_humidity_pct)}% · `;
     const rain = p.rain_probability_pct != null ? `降雨機率 ${p.rain_probability_pct}%`
       : p.rain ? "可能有雨" : "暫無降雨機率";
     const wear = p.feels_like_c == null ? "暫無氣溫預報" : `${wearIcon(p.wear)} ${p.wear}`;
     return `<div class="time-card">
       <div class="time-label">${p.label} · ${p.time}</div>
       <div>${wear}</div>
-      <div class="time-note">體感 ${feels} · ${rain}</div>
+      <div class="time-note">${weather}</div>
+      <div class="time-note">${humidity}${rain}</div>
       <div class="time-note">${p.extras?.join("、") || ""}</div>
     </div>`;
   }).join("");
@@ -138,7 +147,9 @@ function renderDecisions(periods: Period[]) {
   const rain = periods.some(p => p.rain);
   const low = periods.length > 0 && periods.every(p => p.rain_probability_pct != null && !p.rain);
   setText("rain", rain ? "建議帶傘" : low ? "降雨機率低" : "資料不足");
-  const evening = periods.find(p => p.label === "晚")?.feels_like_c;
+  const night = periods.find(p => p.label === "晚");
+  const evening = night?.apparent_temperature_c ?? night?.temperature_c ?? night?.feels_like_c;
+  setText("nightLabel", night?.apparent_temperature_c != null ? "晚間體感" : "晚間氣溫");
   setText("night", evening == null ? "暫無預報" :
     `${evening}°C · ${evening <= 14 ? "注意保暖" : evening <= 22 ? "偏涼" : evening >= 28 ? "偏熱" : "舒適"}`);
 }
