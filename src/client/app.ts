@@ -1,11 +1,9 @@
+import { currentBias, MORNING_KEY, EVENING_KEY } from "./preferences";
 const apiBase = "/api/outfit";
 const KEY = "outfit:lastCoords";
 const RECENT_KEY = "outfit:recentPlaces";
 const DEFAULT_TZ = "Asia/Taipei";
 const THEME_KEY = "outfit:theme";
-const MORNING_KEY = "outfit:morningBias";
-const EVENING_KEY = "outfit:eveningBias";
-
 type Place = {
   name: string;
   lat: number;
@@ -20,6 +18,7 @@ type Period = {
   time?: string;
   wear: string;
   rain: boolean | null;
+  rain_probability_pct?: number | null;
   extras?: string[];
   feels_like_c?: number | null;
 };
@@ -104,7 +103,7 @@ function removeRecent(name: string) {
 }
 
 function normalize(s: string) {
-  return String(s || "").replace(/\s+/g, "").toLowerCase();
+  return String(s || "").replace(/\s+/g, "").replace(/臺/g, "台").toLowerCase();
 }
 
 function findPlace(input: string): Place | null {
@@ -123,8 +122,15 @@ function renderTimeline(periods: Period[]) {
   const el = qs<HTMLDivElement>("timeline");
   el.innerHTML = (periods || []).map(p => {
     const feels = (p.feels_like_c != null) ? `${p.feels_like_c}°C` : "—";
-    const rain = (p.rain === true) ? "有雨" : (p.rain === false ? "降雨低" : "雨?" );
-    return `<div class="time-card"><div class="time-label">${p.label || p.time || ""}</div><div>${wearIcon(p.wear)} ${p.wear}</div><div class="time-note">${weatherIcon(p)} 體感 ${feels} · ${rain}</div></div>`;
+    const rain = p.rain_probability_pct != null ? `降雨機率 ${p.rain_probability_pct}%`
+      : p.rain ? "可能有雨" : "暫無降雨機率";
+    const wear = p.feels_like_c == null ? "暫無氣溫預報" : `${wearIcon(p.wear)} ${p.wear}`;
+    return `<div class="time-card">
+      <div class="time-label">${p.label} · ${p.time}</div>
+      <div>${wear}</div>
+      <div class="time-note">體感 ${feels} · ${rain}</div>
+      <div class="time-note">${p.extras?.join("、") || ""}</div>
+    </div>`;
   }).join("");
 }
 
@@ -138,7 +144,7 @@ function renderAlert(periods: Period[]) {
   const alert = qs<HTMLDivElement>("alert");
   const rainAny = (periods || []).some(p => p.rain === true);
   if (rainAny) {
-    alert.textContent = "今天有明顯降雨機率，建議帶雨具或防水外層。";
+    alert.textContent = "部分時段可能有雨，建議帶雨具或防水外層。";
     alert.style.display = "block";
   } else {
     alert.textContent = "";
@@ -157,7 +163,6 @@ function render(data: ApiResponse) {
   if (!data || !data.ok) {
     setText("summary", "查詢失敗");
     setText("meta", data && data.error ? data.error : "");
-    qs<HTMLDivElement>("periods").innerHTML = "";
     qs<HTMLDivElement>("timeline").innerHTML = "";
     renderTips(undefined);
     renderAlert([]);
@@ -167,13 +172,6 @@ function render(data: ApiResponse) {
   const dateLabel = formatDateWithWeekday(data.date, data.timezone || DEFAULT_TZ);
   setText("meta", `${data.place?.ctyName || ""}${data.place?.townName || ""} ${dateLabel} ${data.timezone || DEFAULT_TZ}`);
   const p = data.periods || [];
-  qs<HTMLDivElement>("periods").innerHTML = p.map(x => {
-    const rain = (x.rain === true) ? "會下雨" : (x.rain === false ? "不太會下雨" : "雨未知");
-    const extras = (x.extras && x.extras.length) ? ("｜" + x.extras.join("、")) : "";
-    const feels = (x.feels_like_c != null) ? `（體感 ${x.feels_like_c}°C）` : "";
-    return `<div style="margin-top:8px"><b>${x.label || x.time || ""}</b>：${wearIcon(x.wear)} ${x.wear} ${feels}｜${weatherIcon(x)} ${rain}${extras}</div>`;
-  }).join("");
-
   renderTimeline(p);
   renderTips(data.overall);
   renderAlert(p);
@@ -206,24 +204,30 @@ function dateByOffset(days: number) {
   return `${y}-${m}-${d}`;
 }
 
-function currentBias() {
-  const m = Number(localStorage.getItem(MORNING_KEY));
-  const e = Number(localStorage.getItem(EVENING_KEY));
-  return {
-    morning: Number.isFinite(m) ? m : 0,
-    evening: Number.isFinite(e) ? e : 0
-  };
-}
+let activeRequest: AbortController | undefined;
 
 async function callApi(lat: number, lon: number, dayOffset: number) {
   const date = dateByOffset(dayOffset || 0);
   const bias = currentBias();
   const url = `${apiBase}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&date=${encodeURIComponent(date)}` +
     `&morningBias=${encodeURIComponent(bias.morning)}&eveningBias=${encodeURIComponent(bias.evening)}`;
-  const res = await fetch(url, { headers: { "Accept": "application/json" }});
-  const data = await res.json() as ApiResponse;
-  render(data);
-  return data;
+  activeRequest?.abort();
+  const controller = new AbortController();
+  activeRequest = controller;
+  setText("summary", "正在查詢預報…");
+  setText("meta", date);
+  renderTimeline([]);
+  renderAlert([]);
+  qs("tips").replaceChildren();
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    const data = await res.json() as ApiResponse;
+    if (!controller.signal.aborted) render(data);
+  } catch {
+    if (!controller.signal.aborted) {
+      render({ ok: false, error: "無法載入預報，請檢查網路並重試", date: "" });
+    }
+  }
 }
 
 let currentPlace: Place | null = null;
@@ -231,11 +235,12 @@ let currentDay = 0;
 
 function applyPlace(place: Place) {
   if (!place) return;
+  qs<HTMLInputElement>("placeSearch").value = displayLabel(place);
   currentPlace = place;
   saveCoords(place.lat, place.lon, place.name);
   addRecent(place);
   renderRecent();
-  callApi(place.lat, place.lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
+  callApi(place.lat, place.lon, currentDay);
 }
 
 function renderRecent() {
@@ -336,11 +341,7 @@ qs<HTMLButtonElement>("btnGeo").onclick = () => {
       const lat = Number(pos.coords.latitude.toFixed(6));
       const lon = Number(pos.coords.longitude.toFixed(6));
       const place: Place = { name: "目前位置", lat, lon };
-      saveCoords(lat, lon, place.name);
-      addRecent(place);
-      renderRecent();
-      currentPlace = place;
-      callApi(lat, lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
+      applyPlace(place);
     },
     err => alert("定位失敗：" + err.message),
     { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
@@ -366,7 +367,7 @@ qs<HTMLDivElement>("recentPlaces").addEventListener("click", (e) => {
   const chip = target.closest("span[data-name]") as HTMLSpanElement | null;
   if (chip) {
     const name = chip.getAttribute("data-name") || "";
-    const place = findPlace(name) || loadRecent().find(p => p.name === name) || null;
+    const place = loadRecent().find(p => p.name === name) || findPlace(name);
     if (place) applyPlace(place);
   }
 });
@@ -445,13 +446,9 @@ function updateBias() {
   localStorage.setItem(EVENING_KEY, String(e));
   morningValue.textContent = m.toFixed(1);
   eveningValue.textContent = e.toFixed(1);
-  if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
 }
-
-function weatherIcon(p: Period) {
-  if (p.rain === true) return iconRain();
-  if (p.rain === false) return iconSun();
-  return iconCloud();
+function refreshForecast() {
+  if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay);
 }
 
 function wearIcon(wear: string) {
@@ -464,15 +461,6 @@ function wearIcon(wear: string) {
   return iconLayer();
 }
 
-function iconSun() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 3v2M12 19v2M3 12h2M19 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M18.7 5.3l-1.4 1.4M6.7 17.3l-1.4 1.4\"/></svg>";
-}
-function iconCloud() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 18h9a4 4 0 0 0 0-8 5 5 0 0 0-9-1A4 4 0 0 0 7 18z\"/></svg>";
-}
-function iconRain() {
-  return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M7 14h9a4 4 0 0 0 0-8 5 5 0 0 0-9-1A4 4 0 0 0 7 14z\"/><path d=\"M9 17l-1 2M12 17l-1 2M15 17l-1 2\"/></svg>";
-}
 function iconTshirt() {
   return "<svg class=\"ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M8 5l2-2h4l2 2 3 2-2 3-2-1v9H9v-9l-2 1-2-3 3-2z\"/></svg>";
 }
@@ -533,11 +521,13 @@ settingsPanel.addEventListener("click", (e) => {
 });
 morningInput.addEventListener("input", updateBias);
 eveningInput.addEventListener("input", updateBias);
+morningInput.addEventListener("change", refreshForecast);
+eveningInput.addEventListener("change", refreshForecast);
 resetBias.addEventListener("click", () => {
   localStorage.removeItem(MORNING_KEY);
   localStorage.removeItem(EVENING_KEY);
   syncBiasUI();
-  if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
+  if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay);
 });
 syncBiasUI();
 
@@ -548,12 +538,12 @@ if (pLat && pLon) {
   const place: Place = { name: "", lat: Number(pLat), lon: Number(pLon) };
   currentPlace = place;
   saveCoords(place.lat, place.lon, place.name);
-  callApi(place.lat, place.lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
+  callApi(place.lat, place.lon, currentDay);
 } else {
   const last = loadCoords();
   if (last && last.lat && last.lon) {
     currentPlace = { name: last.name || "", lat: last.lat, lon: last.lon };
-    callApi(last.lat, last.lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
+    callApi(last.lat, last.lon, currentDay);
     if (last.name) qs<HTMLInputElement>("placeSearch").value = last.name;
   }
 }
@@ -567,7 +557,7 @@ qs<HTMLDivElement>("dayTabs").addEventListener("click", (e) => {
   currentDay = day;
   qs<HTMLDivElement>("dayTabs").querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
   btn.classList.add("active");
-  if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay).catch(e => render({ ok: false, error: String(e), date: "", periods: [] }));
+  if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay);
 });
 
 if ("serviceWorker" in navigator) {
