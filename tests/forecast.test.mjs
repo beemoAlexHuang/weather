@@ -100,3 +100,14 @@ test("upstream errors return a controlled response", async t => {
     assert.doesNotMatch(await result.text(), /mock/);
   }
 });
+
+test("layering never recommends the same light jacket twice", async t => {
+  const data = structuredClone(forecast);
+  setup(t, data);
+  for (const [temps, expected] of [[[null,19.5,18], null], [[17,19,18], "冷時加穿毛衣"], [[19,26,22], "帶件薄外套"]]) {
+    data.Temperature.Time.forEach((point, i) => { point.Temperature = temps[i]; });
+    const { overall } = await get("&debug=1");
+    assert.equal(overall.mid, expected);
+    assert.equal(overall.summary.match(/薄外套/g)?.length, 1);
+  }
+});

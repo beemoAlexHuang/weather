@@ -1,9 +1,9 @@
+import { initTheme, toggleTheme } from "./theme";
 import { currentBias, MORNING_KEY, EVENING_KEY } from "./preferences";
 const apiBase = "/api/outfit";
 const KEY = "outfit:lastCoords";
 const RECENT_KEY = "outfit:recentPlaces";
 const DEFAULT_TZ = "Asia/Taipei";
-const THEME_KEY = "outfit:theme";
 type Place = {
   name: string;
   lat: number;
@@ -31,7 +31,7 @@ type ApiResponse = {
   location?: { lat: number; lon: number };
   place?: { ctyName?: string; townName?: string };
   periods?: Period[];
-  overall?: { summary?: string; tips?: string[] };
+  overall?: { base?: string | null; mid?: string | null; shell?: string | null; summary?: string; tips?: string[] };
 };
 
 const PLACES: Place[] = [
@@ -134,22 +134,13 @@ function renderTimeline(periods: Period[]) {
   }).join("");
 }
 
-function renderTips(overall?: ApiResponse["overall"]) {
-  const list = qs<HTMLUListElement>("tips");
-  const tips = (overall && Array.isArray(overall.tips)) ? overall.tips : [];
-  list.innerHTML = tips.length ? tips.map(t => `<li>${t}</li>`).join("") : "<li>沒有額外提醒</li>";
-}
-
-function renderAlert(periods: Period[]) {
-  const alert = qs<HTMLDivElement>("alert");
-  const rainAny = (periods || []).some(p => p.rain === true);
-  if (rainAny) {
-    alert.textContent = "部分時段可能有雨，建議帶雨具或防水外層。";
-    alert.style.display = "block";
-  } else {
-    alert.textContent = "";
-    alert.style.display = "none";
-  }
+function renderDecisions(periods: Period[]) {
+  const rain = periods.some(p => p.rain);
+  const low = periods.length > 0 && periods.every(p => p.rain_probability_pct != null && !p.rain);
+  setText("rain", rain ? "建議帶傘" : low ? "降雨機率低" : "資料不足");
+  const evening = periods.find(p => p.label === "晚")?.feels_like_c;
+  setText("night", evening == null ? "暫無預報" :
+    `${evening}°C · ${evening <= 14 ? "注意保暖" : evening <= 22 ? "偏涼" : evening >= 28 ? "偏熱" : "舒適"}`);
 }
 
 function formatDateWithWeekday(dateStr: string, tz?: string) {
@@ -163,21 +154,26 @@ function render(data: ApiResponse) {
   if (!data || !data.ok) {
     setText("summary", "查詢失敗");
     setText("meta", data && data.error ? data.error : "");
-    qs<HTMLDivElement>("timeline").innerHTML = "";
-    renderTips(undefined);
-    renderAlert([]);
+    qs("retry").hidden = false;
     return;
   }
-  setText("summary", data.overall?.summary || "（無 overall）");
-  const dateLabel = formatDateWithWeekday(data.date, data.timezone || DEFAULT_TZ);
-  setText("meta", `${data.place?.ctyName || ""}${data.place?.townName || ""} ${dateLabel} ${data.timezone || DEFAULT_TZ}`);
-  const p = data.periods || [];
-  renderTimeline(p);
-  renderTips(data.overall);
-  renderAlert(p);
+  const plan = data.overall;
+  const periods = data.periods || [];
+  const name = `${data.place?.ctyName || ""}${data.place?.townName || ""}`;
+  if (name) setText("locationName", name);
+  setText("meta", formatDateWithWeekday(data.date, data.timezone));
+  setText("summary", plan?.base || plan?.summary || "暫無穿搭建議");
+  setText("layers", [plan?.mid, plan?.shell].filter(Boolean).join("、"));
+  renderTimeline(periods);
+  renderDecisions(periods);
+  qs("tips").replaceChildren(...(plan?.tips || []).map(tip => {
+    const item = document.createElement("li");
+    item.textContent = tip;
+    return item;
+  }));
+  qs("forecast").hidden = false;
 
   if (currentPlace && currentPlace.name === "目前位置") {
-    const name = `${data.place?.ctyName || ""}${data.place?.townName || ""}`.trim();
     if (name && data.location) {
       currentPlace = { name, lat: data.location.lat, lon: data.location.lon };
       saveCoords(currentPlace.lat, currentPlace.lon, currentPlace.name);
@@ -207,7 +203,9 @@ function dateByOffset(days: number) {
 let activeRequest: AbortController | undefined;
 
 async function callApi(lat: number, lon: number, dayOffset: number) {
-  const date = dateByOffset(dayOffset || 0);
+  const date = dateByOffset(dayOffset);
+  requestedDate = date;
+  requestedAt = Date.now();
   const bias = currentBias();
   const url = `${apiBase}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&date=${encodeURIComponent(date)}` +
     `&morningBias=${encodeURIComponent(bias.morning)}&eveningBias=${encodeURIComponent(bias.evening)}`;
@@ -216,9 +214,13 @@ async function callApi(lat: number, lon: number, dayOffset: number) {
   activeRequest = controller;
   setText("summary", "正在查詢預報…");
   setText("meta", date);
-  renderTimeline([]);
-  renderAlert([]);
-  qs("tips").replaceChildren();
+  setText("layers", "");
+  qs("dayTabs").hidden = false;
+  qs("retry").hidden = true;
+  qs("forecast").hidden = true;
+  if (!picker.open) {
+    setText("locationName", currentPlace?.name || "指定座標");
+  }
   try {
     const res = await fetch(url, { signal: controller.signal });
     const data = await res.json() as ApiResponse;
@@ -232,9 +234,29 @@ async function callApi(lat: number, lon: number, dayOffset: number) {
 
 let currentPlace: Place | null = null;
 let currentDay = 0;
+let requestedDate = "";
+let requestedAt = 0;
+function refreshIfStale() {
+  if (currentPlace && !document.hidden &&
+      (requestedDate !== dateByOffset(currentDay) || Date.now() - requestedAt >= 30 * 60_000)) {
+    refreshForecast();
+  }
+}
+document.addEventListener("visibilitychange", refreshIfStale);
+window.addEventListener("pageshow", refreshIfStale);
+window.addEventListener("online", () => {
+  if (!qs("retry").hidden) refreshForecast();
+});
+let locationRequest = 0;
+const picker = qs<HTMLDetailsElement>("locations");
+qs("retry").onclick = refreshForecast;
 
 function applyPlace(place: Place) {
   if (!place) return;
+  locationRequest++;
+  picker.open = false;
+  renderSuggestions([]);
+  picker.querySelector("summary")?.focus();
   qs<HTMLInputElement>("placeSearch").value = displayLabel(place);
   currentPlace = place;
   saveCoords(place.lat, place.lon, place.name);
@@ -246,14 +268,19 @@ function applyPlace(place: Place) {
 function renderRecent() {
   const el = qs<HTMLDivElement>("recentPlaces");
   const list = loadRecent();
-  if (!list.length) {
-    el.innerHTML = "<span class=\"label\">尚無紀錄</span>";
-    return;
-  }
-  el.innerHTML = list.map(p => (
-    `<span class=\"chip-btn\" data-name=\"${p.name}\">${p.name}` +
-    `<button class=\"chip-del\" type=\"button\" aria-label=\"刪除\" data-del=\"${p.name}\">×</button></span>`
-  )).join("");
+  qs("history").hidden = !list.length;
+  el.replaceChildren(...list.map(({ name }) => {
+    const chip = document.createElement("span");
+    const select = document.createElement("button");
+    select.dataset.name = name;
+    select.textContent = name;
+    const del = document.createElement("button");
+    del.dataset.del = name;
+    del.setAttribute("aria-label", "刪除" + name);
+    del.textContent = "×";
+    chip.replaceChildren(select, del);
+    return chip;
+  }));
 }
 
 function matchPlaces(query: string) {
@@ -289,8 +316,7 @@ function renderSuggestions(list: Place[]) {
   }
   box.innerHTML = list.map(p => {
     const label = displayLabel(p);
-    const meta = (p.town && p.county) ? `<span class=\"suggest-meta\">${p.county}</span>` : "";
-    return `<button type=\"button\" data-place=\"${label}\">${label}${meta}</button>`;
+    return `<button type=\"button\" data-place=\"${label}\">${label}</button>`;
   }).join("");
   box.style.display = "block";
 }
@@ -318,11 +344,7 @@ qs<HTMLDivElement>("suggestions").addEventListener("click", (e) => {
   if (!btn) return;
   const name = btn.getAttribute("data-place") || "";
   const place = findPlace(name) || SEARCH_PLACES.find(p => displayLabel(p) === name);
-  if (place) {
-    qs<HTMLInputElement>("placeSearch").value = displayLabel(place);
-    qs<HTMLDivElement>("suggestions").style.display = "none";
-    applyPlace(place);
-  }
+  if (place) applyPlace(place);
 });
 
 qs<HTMLFormElement>("searchForm").addEventListener("submit", (e) => {
@@ -330,20 +352,21 @@ qs<HTMLFormElement>("searchForm").addEventListener("submit", (e) => {
   const q = qs<HTMLInputElement>("placeSearch").value.trim();
   const place = findPlace(q) || matchPlaces(q)[0];
   if (!place) return alert("找不到該縣市，請改用其他關鍵字。");
-  qs<HTMLInputElement>("placeSearch").value = displayLabel(place);
   applyPlace(place);
 });
 
 qs<HTMLButtonElement>("btnGeo").onclick = () => {
   if (!navigator.geolocation) return alert("此瀏覽器不支援定位");
+  const request = ++locationRequest;
   navigator.geolocation.getCurrentPosition(
     pos => {
+      if (request !== locationRequest) return;
       const lat = Number(pos.coords.latitude.toFixed(6));
       const lon = Number(pos.coords.longitude.toFixed(6));
       const place: Place = { name: "目前位置", lat, lon };
       applyPlace(place);
     },
-    err => alert("定位失敗：" + err.message),
+    err => { if (request === locationRequest) alert("定位失敗：" + err.message); },
     { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
   );
 };
@@ -364,7 +387,7 @@ qs<HTMLDivElement>("recentPlaces").addEventListener("click", (e) => {
     removeRecent(del.getAttribute("data-del") || "");
     return;
   }
-  const chip = target.closest("span[data-name]") as HTMLSpanElement | null;
+  const chip = target.closest("button[data-name]") as HTMLButtonElement | null;
   if (chip) {
     const name = chip.getAttribute("data-name") || "";
     const place = loadRecent().find(p => p.name === name) || findPlace(name);
@@ -377,22 +400,6 @@ function renderQuickPlaces() {
   qs<HTMLDivElement>("quickPlaces").innerHTML = list.map(name =>
     `<button class=\"chip-btn\" type=\"button\" data-place=\"${name}\">${name}</button>`
   ).join("");
-}
-
-function applyTheme(theme: string | null) {
-  const root = document.documentElement;
-  if (theme === "dark" || theme === "light") {
-    root.setAttribute("data-theme", theme);
-    localStorage.setItem(THEME_KEY, theme);
-  } else {
-    root.removeAttribute("data-theme");
-    localStorage.removeItem(THEME_KEY);
-  }
-}
-function toggleTheme() {
-  const current = localStorage.getItem(THEME_KEY);
-  if (current === "dark") applyTheme("light");
-  else applyTheme("dark");
 }
 
 async function loadTownships() {
@@ -415,7 +422,7 @@ async function loadTownships() {
   }
 }
 
-const settingsPanel = qs<HTMLDivElement>("settingsPanel");
+const settingsPanel = qs<HTMLDialogElement>("settingsPanel");
 const settingsToggle = qs<HTMLButtonElement>("settingsToggle");
 const closeSettings = qs<HTMLButtonElement>("closeSettings");
 const resetBias = qs<HTMLButtonElement>("resetBias");
@@ -425,12 +432,10 @@ const morningValue = qs<HTMLSpanElement>("morningBiasValue");
 const eveningValue = qs<HTMLSpanElement>("eveningBiasValue");
 
 function openSettings() {
-  settingsPanel.classList.add("active");
-  settingsPanel.setAttribute("aria-hidden", "false");
+  settingsPanel.showModal();
 }
 function closeSettingsPanel() {
-  settingsPanel.classList.remove("active");
-  settingsPanel.setAttribute("aria-hidden", "true");
+  settingsPanel.close();
 }
 function syncBiasUI() {
   const bias = currentBias();
@@ -486,7 +491,7 @@ function enablePullToRefresh() {
   const threshold = 70;
 
   window.addEventListener("touchstart", (e) => {
-    if (window.scrollY !== 0) return;
+    if (window.scrollY !== 0 || picker.open || settingsPanel.open) return;
     startY = e.touches[0].clientY;
     pulling = true;
   }, { passive: true });
@@ -509,8 +514,7 @@ renderQuickPlaces();
 renderRecent();
 loadTownships();
 
-const savedTheme = localStorage.getItem(THEME_KEY);
-if (savedTheme) applyTheme(savedTheme);
+initTheme();
 const themeBtn = qs<HTMLButtonElement>("themeToggle");
 themeBtn.addEventListener("click", toggleTheme);
 
@@ -534,14 +538,16 @@ syncBiasUI();
 const params = new URLSearchParams(location.search);
 const pLat = params.get("lat");
 const pLon = params.get("lon");
-if (pLat && pLon) {
+if (pLat?.trim() && pLon?.trim() && Math.abs(Number(pLat)) <= 90 && Math.abs(Number(pLon)) <= 180) {
+  picker.open = false;
   const place: Place = { name: "", lat: Number(pLat), lon: Number(pLon) };
   currentPlace = place;
   saveCoords(place.lat, place.lon, place.name);
   callApi(place.lat, place.lon, currentDay);
 } else {
   const last = loadCoords();
-  if (last && last.lat && last.lon) {
+  if (last && Number.isFinite(last.lat) && Number.isFinite(last.lon)) {
+    picker.open = false;
     currentPlace = { name: last.name || "", lat: last.lat, lon: last.lon };
     callApi(last.lat, last.lon, currentDay);
     if (last.name) qs<HTMLInputElement>("placeSearch").value = last.name;
@@ -555,8 +561,7 @@ qs<HTMLDivElement>("dayTabs").addEventListener("click", (e) => {
   const day = Number(btn.getAttribute("data-day"));
   if (!Number.isFinite(day)) return;
   currentDay = day;
-  qs<HTMLDivElement>("dayTabs").querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-  btn.classList.add("active");
+  qs("dayTabs").querySelectorAll("button").forEach(t => t.setAttribute("aria-pressed", String(t === btn)));
   if (currentPlace) callApi(currentPlace.lat, currentPlace.lon, currentDay);
 });
 

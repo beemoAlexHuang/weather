@@ -1,4 +1,7 @@
+import { initTheme } from "./theme";
 import { currentBias } from "./preferences";
+
+initTheme();
 const KEY = "outfit:lastCoords";
 const apiBase = "/api/outfit";
 

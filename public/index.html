@@ -6,7 +6,7 @@
   <title>穿搭建議</title>
 
   <link rel="manifest" href="/manifest.webmanifest" />
-  <meta name="theme-color" content="#111111" />
+  <meta name="theme-color" content="#f5f6f1" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="穿搭建議" />
@@ -16,12 +16,9 @@
 </head>
 <body>
   <main class="page">
-    <header class="hero">
-      <span class="chip">CWA 72hr · Outfit Planner</span>
-      <h1 class="hero-title">今天該怎麼穿？</h1>
-      <div class="hero-sub">依照中央氣象署逐時資料，給你早中晚與一套到底的穿搭建議。</div>
-      <div class="hero-actions">
-        <a class="pill-link" href="/mini">開啟精簡版 /mini →</a>
+    <header>
+      <h1><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="#ffbd69"/><path d="M10 9l-6 5 4 4 2-2v9h12v-9l2 2 4-4-6-5h-2a4 4 0 0 1-8 0z" fill="#164847"/></svg>穿搭日報</h1>
+      <div class="row">
         <button class="icon-btn" id="settingsToggle" type="button" aria-label="設定">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path fill="currentColor" d="M12 8.8a3.2 3.2 0 1 1 0 6.4 3.2 3.2 0 0 1 0-6.4zm8.2 2.6-.9-.2a7.4 7.4 0 0 0-.7-1.6l.5-.8a1 1 0 0 0-.1-1.3l-1.4-1.4a1 1 0 0 0-1.3-.1l-.8.5a7.4 7.4 0 0 0-1.6-.7l-.2-.9a1 1 0 0 0-1-.8h-2a1 1 0 0 0-1 .8l-.2.9a7.4 7.4 0 0 0-1.6.7l-.8-.5a1 1 0 0 0-1.3.1L4 7.5a1 1 0 0 0-.1 1.3l.5.8a7.4 7.4 0 0 0-.7 1.6l-.9.2a1 1 0 0 0-.8 1v2c0 .5.3.9.8 1l.9.2c.2.6.4 1.1.7 1.6l-.5.8a1 1 0 0 0 .1 1.3l1.4 1.4a1 1 0 0 0 1.3.1l.8-.5c.5.3 1 .5 1.6.7l.2.9a1 1 0 0 0 1 .8h2c.5 0 .9-.3 1-.8l.2-.9c.6-.2 1.1-.4 1.6-.7l.8.5a1 1 0 0 0 1.3-.1l1.4-1.4a1 1 0 0 0 .1-1.3l-.5-.8c.3-.5.5-1 .7-1.6l.9-.2a1 1 0 0 0 .8-1v-2a1 1 0 0 0-.8-1z"/>
@@ -34,51 +31,50 @@
         </button>
       </div>
     </header>
-
-    <section class="layout">
-      <div class="card">
-        <div class="card-title">搜尋縣市或使用目前位置</div>
-        <form id="searchForm" class="row" style="margin-bottom:10px">
-          <div class="field" style="flex:1 1 220px">
-            <label class="label" for="placeSearch">搜尋縣市/鄉鎮</label>
-            <input id="placeSearch" type="search" placeholder="例如：台北市 / 台中市 / 高雄市 / 安平區" autocomplete="off" />
+    <details id="locations" open>
+      <summary><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>
+        <span id="locationName">選擇預報地點</span><span id="changePlace">切換地點</span>
+      </summary>
+      <div class="picker">
+        <form id="searchForm">
+          <div class="field">
+            <input id="placeSearch" aria-label="搜尋縣市或鄉鎮" type="search" placeholder="搜尋縣市或鄉鎮" autocomplete="off" required />
             <div class="suggestions" id="suggestions"></div>
           </div>
-          <button id="btnApply" type="submit">套用</button>
-          <button class="secondary" id="btnGeo" type="button">用目前位置</button>
+          <button id="btnApply" type="submit">查詢</button>
         </form>
-        <div class="card-title" style="margin-top:6px">常見縣市</div>
-        <div class="row" id="quickPlaces" style="margin-bottom:8px"></div>
-        <div class="card-title" style="margin-top:6px">最近紀錄</div>
-        <div class="row" id="recentPlaces"></div>
-        <div class="hero-sub">iPhone：Safari → 分享 →「加入主畫面」。加入後會全螢幕開啟並顯示專屬圖示。</div>
+        <button id="btnGeo" type="button">使用目前位置</button>
+        <div class="row" id="quickPlaces"></div>
+        <div id="history"><h2>最近查詢</h2><div class="row" id="recentPlaces"></div></div>
       </div>
-
-      <div class="card" id="out">
-        <div class="tabs" id="dayTabs">
-          <button class="tab active" type="button" data-day="0">今天</button>
-          <button class="tab" type="button" data-day="1">明天</button>
-          <button class="tab" type="button" data-day="2">後天</button>
+    </details>
+    <section id="out">
+      <div id="dayTabs" hidden>
+        <button aria-pressed="true" data-day="0">今天</button>
+        <button aria-pressed="false" data-day="1">明天</button>
+        <button aria-pressed="false" data-day="2">後天</button>
+      </div>
+      <div class="hero">
+        <div id="meta">台灣鄉鎮天氣</div>
+        <h2 id="summary" role="status">今天怎麼穿？</h2>
+        <div id="layers">選個地點，看看早晚穿搭和帶傘建議。</div>
+        <button id="retry" hidden>重新查詢</button>
+      </div>
+      <div id="forecast" hidden>
+        <div class="decisions">
+          <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12a10 9 0 0 1 20 0Q17 9 12 12Q7 9 2 12ZM12 2v1m0 9v7a2.5 2.5 0 0 0 5 0"/></svg><span>降雨提醒</span><strong id="rain"></strong></div>
+          <div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15A10 10 0 0 1 9 3a9.5 9.5 0 1 0 11 12Z"/></svg><span>晚間體感</span><strong id="night"></strong></div>
         </div>
-        <div class="summary" id="summary" role="status">尚未查詢</div>
-        <div class="meta" id="meta"></div>
-        <div class="timeline" id="timeline"></div>
-        <div class="divider"></div>
-        <div class="tips">
-          <div class="card-title">穿搭 Tips</div>
-          <ul id="tips"></ul>
-        </div>
-        <div class="alert" id="alert"></div>
+        <h2>分時穿搭</h2>
+        <div id="timeline"></div>
+        <ul id="tips"></ul>
       </div>
     </section>
-
+    <footer><span>中央氣象署預報 · 體感為穿搭估算</span><a href="/mini">精簡版 ↗</a></footer>
   </main>
-
-  <script src="/app.js" defer></script>
-
-  <div class="settings-panel" id="settingsPanel" aria-hidden="true">
+  <dialog id="settingsPanel" aria-labelledby="settingsTitle">
     <div class="settings-card">
-      <div class="card-title">體感溫度調整</div>
+      <div id="settingsTitle">體感溫度調整</div>
       <p class="meta">怕冷往右調，怕熱往左調。調到 +1°C 時，會依低 1°C 的體感推薦穿搭。</p>
       <div class="field">
         <label class="label" for="morningBias">早晨（°C）</label>
@@ -99,6 +95,7 @@
         <button id="closeSettings" type="button">完成</button>
       </div>
     </div>
-  </div>
+  </dialog>
+  <script src="/app.js" defer></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ const WIND_STRONG_MS = 6;
 const HUMID_FEEL_BONUS = 1.5;
 
 // 改演算法/版面就改這個：一鍵切新 cache
-const CACHE_VERSION = "forecast-v2";
+const CACHE_VERSION = "layering-v3";
 
 // 想更保守（早晚偏冷）可調 0.5~1.5
 const MORNING_BIAS_C = 0.0;
@@ -424,15 +424,18 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
     if (feels.length < periods.length) plan.tips.push("穿搭建議僅採用有氣溫預報的時段");
   }
 
-  if (swing > 4 || minFeels <= 22) {
-    if (minFeels <= 14) plan.mid = "可脫的保暖中層（薄毛衣/抓絨）";
-    else if (minFeels <= 18) plan.mid = "可脫的薄外套/針織";
-    else if (minFeels <= 22) plan.mid = "可脫的薄長袖";
-    else plan.mid = "可帶一件薄罩衫（備用）";
+  // Recommend only the extra layer needed at the coolest time.
+  if (plan.base && wearFromFeelsC(minFeels) !== plan.base) {
+    if (minFeels < 5) plan.mid = "加強保暖，備妥圍巾和手套";
+    else if (minFeels < 10) plan.mid = "冷時換穿羽絨外套";
+    else if (minFeels < 14) plan.mid = "冷時換穿厚外套";
+    else if (minFeels < 18) plan.mid = plan.base === "薄外套" ? "冷時加穿毛衣" : "備妥毛衣和薄外套";
+    else if (minFeels < 22) plan.mid = "帶件薄外套";
+    else if (minFeels < 26) plan.mid = "帶件薄長袖";
   }
 
   if (rainAny) plan.shell = "輕薄防水外層（可收納）";
-  else if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.shell = "防風薄外套（可收納）";
+  else if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.shell = "外層選防風材質";
 
   if (plan.base) plan.summary =
     `${feels.length === periods.length ? "一套到底" : "建議穿搭"}：${plan.base}` +
@@ -443,8 +446,8 @@ function overallOutfit({ periods, popTh }: { periods: any[]; popTh: number }) {
     ? `降雨機率達 ${popTh}% 以上，建議帶雨具`
     : "預報提及降雨，建議帶雨具");
   if (Number.isFinite(windMax) && windMax >= WIND_STRONG_MS) plan.tips.push("風偏大：外層選防風更舒服");
-  if (swing > 4 || minFeels <= 22) {
-    plan.tips.push("溫差明顯或早晚偏冷：可脫層更好調節");
+  if (swing > 4) {
+    plan.tips.push("早晚溫差較大，建議分層穿搭");
   }
   return plan;
 }
