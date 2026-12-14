@@ -1,6 +1,6 @@
 // Very small SW: cache the UI shell + mini.
 // (Best-effort; iOS support varies.)
-const CACHE = "outfit-shell-forecast-v2";
+const CACHE = "outfit-shell-humidity-v4";
 const ASSETS = [
   "/",
   "/mini",
@@ -10,11 +10,12 @@ const ASSETS = [
   "/mini.js",
   "/manifest.webmanifest",
   "/icon.svg",
+  "/hills.svg",
   "/apple-touch-icon.png"
 ];
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS.map(path => new Request(path, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
