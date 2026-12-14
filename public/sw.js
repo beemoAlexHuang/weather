@@ -1,6 +1,6 @@
 // Very small SW: cache the UI shell + mini.
 // (Best-effort; iOS support varies.)
-const CACHE = "outfit-shell-garments-v5";
+const CACHE = "outfit-shell-current-v6";
 const ASSETS = [
   "/",
   "/mini",

@@ -1,3 +1,4 @@
+import { watchForecast } from "./refresh";
 import { initTheme } from "./theme";
 import { currentBias } from "./preferences";
 
@@ -30,7 +31,15 @@ function set(id: string, t: string) {
   if (el) el.textContent = t;
 }
 
+let active: AbortController | undefined;
+const markRequested = watchForecast(refresh);
+
 async function run() {
+  markRequested();
+  active?.abort();
+  const controller = new AbortController();
+  active = controller;
+  set("p", "");
   let { lat, lon } = getParams();
   if (!lat || !lon) {
     const last = loadCoords();
@@ -43,8 +52,9 @@ async function run() {
   }
   const { morning, evening } = currentBias();
   const url = `${apiBase}?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&mb=${morning}&eb=${evening}`;
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: controller.signal, cache: "no-store" });
   const data = await res.json() as ApiResponse;
+  if (controller.signal.aborted) return;
   if (!data.ok) {
     set("s", "查詢失敗");
     set("m", data.error || "");
@@ -54,19 +64,19 @@ async function run() {
   set("m", `${data.place?.ctyName || ""}${data.place?.townName || ""}  ${data.date}`);
   const lines = (data.periods || []).map(x => {
     const rain = x.rain_probability_pct != null ? `降雨 ${x.rain_probability_pct}%` : x.rain ? "可能有雨" : "";
-    return `${x.label || x.time}：${x.wear}${rain ? (" · " + rain) : ""}`;
+    return `${x.label === "現在" ? x.label : x.time || x.label}：${x.wear === "未知" ? "暫無預報" : x.wear}${rain ? (" · " + rain) : ""}`;
   });
   set("p", lines.join("｜"));
 }
 
-run().catch(e => {
-  set("s", "錯誤");
-  const m = document.getElementById("m");
-  if (m) {
-    m.textContent = "請檢查網路並重試";
-    m.className = "row row-mini err";
-  }
-});
+function refresh() {
+  run().catch(error => {
+    if (error?.name === "AbortError") return;
+    set("s", "查詢失敗");
+    set("m", "請檢查網路並重試");
+  });
+}
+refresh();
 
 function enablePullToRefresh() {
   let startY = 0;
